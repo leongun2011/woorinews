@@ -7,7 +7,7 @@ const DEFAULT_KEYWORDS   = ["금융","은행","핀테크","디지털금융","글
 const MAX_RSS            = 300;
 const SIMILARITY_THRESH  = 0.6;
 const RECENT_COMPARE     = 30;
-const MAX_WORKERS        = 5;
+const MAX_WORKERS        = 2;   // 구글/빙 차단 방지: 동시 요청 최소화
 const PAGE_SIZE          = 20;
 
 // ★ Netlify Functions 자체 프록시 (외부 프록시 불필요 → 빠르고 안정적)
@@ -109,11 +109,17 @@ function deduplicate(list) {
 // ══════════════════════════════════════════════════════════
 //  RSS 수집
 // ══════════════════════════════════════════════════════════
-async function fetchRSS(keyword) {
+let rssFailCount = 0;
+
+async function fetchRSS(keyword, attempt = 0) {
   try {
     const url  = RSS_ENDPOINT + encodeURIComponent(keyword);
-    const resp = await fetch(url, { signal: timeoutSignal(15000) });
-    if (!resp.ok) return [];
+    const resp = await fetch(url, { signal: timeoutSignal(20000) });
+    if (!resp.ok) {
+      if (attempt < 1) { await sleep(800 + Math.random() * 700); return fetchRSS(keyword, attempt + 1); }
+      rssFailCount++;
+      return [];
+    }
     const text = await resp.text();
     const xml  = new DOMParser().parseFromString(text, 'text/xml');
     const items = Array.from(xml.querySelectorAll('item')).slice(0, MAX_RSS);
@@ -127,22 +133,33 @@ async function fetchRSS(keyword) {
       };
     }).filter(n => n.title);
   } catch {
+    if (attempt < 1) { await sleep(800 + Math.random() * 700); return fetchRSS(keyword, attempt + 1); }
+    rssFailCount++;
     return [];
   }
 }
+
+function sleep(ms) { return new Promise(r => setTimeout(r, ms)); }
 
 async function collectNews(searchTerm, onProgress) {
   const keywords = searchTerm ? [searchTerm] : DEFAULT_KEYWORDS;
   const results  = [];
   let   done     = 0;
+  let   next     = 0;
+  rssFailCount   = 0;
 
-  // ★ 전체 동시 병렬 수집 (allSettled → 일부 실패해도 나머지 결과 사용)
-  await Promise.allSettled(keywords.map(async kw => {
-    const items = await fetchRSS(kw);
-    results.push(...items);
-    done++;
-    onProgress(done / keywords.length);
-  }));
+  // ★ 워커 MAX_WORKERS개가 키워드를 하나씩 가져감 (요청 사이 약간의 랜덤 간격)
+  async function worker() {
+    while (next < keywords.length) {
+      const kw = keywords[next++];
+      const items = await fetchRSS(kw);
+      results.push(...items);
+      done++;
+      onProgress(done / keywords.length);
+      if (next < keywords.length) await sleep(250 + Math.random() * 350);
+    }
+  }
+  await Promise.all(Array.from({ length: Math.min(MAX_WORKERS, keywords.length) }, worker));
 
   let all = results;
   if (searchTerm) {
@@ -295,7 +312,7 @@ async function startSearch() {
     allNews = results;
 
     if (!allNews.length) {
-      showToast('검색 결과가 없습니다');
+      showToast(rssFailCount > 0 ? '뉴스 서버 응답이 불안정합니다. 잠시 후 다시 시도해 주세요' : '검색 결과가 없습니다');
       $emptyState.style.display = 'block';
     } else {
       $filterBar.style.display = 'block';
