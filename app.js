@@ -7,7 +7,7 @@ const DEFAULT_KEYWORDS   = ["금융","은행","핀테크","디지털금융","글
 const MAX_RSS            = 300;
 const SIMILARITY_THRESH  = 0.6;
 const RECENT_COMPARE     = 30;
-const MAX_WORKERS        = 2;   // 구글/빙 차단 방지: 동시 요청 최소화
+const MAX_WORKERS        = 4;   // 속도와 차단 방지의 균형
 const PAGE_SIZE          = 20;
 
 // ★ Netlify Functions 자체 프록시 (외부 프록시 불필요 → 빠르고 안정적)
@@ -114,9 +114,9 @@ let rssFailCount = 0;
 async function fetchRSS(keyword, attempt = 0) {
   try {
     const url  = RSS_ENDPOINT + encodeURIComponent(keyword);
-    const resp = await fetch(url, { signal: timeoutSignal(20000) });
+    const resp = await fetch(url, { signal: timeoutSignal(12000) });
     if (!resp.ok) {
-      if (attempt < 1) { await sleep(800 + Math.random() * 700); return fetchRSS(keyword, attempt + 1); }
+      if (attempt < 1) { await sleep(300); return fetchRSS(keyword, attempt + 1); }
       rssFailCount++;
       return [];
     }
@@ -133,7 +133,7 @@ async function fetchRSS(keyword, attempt = 0) {
       };
     }).filter(n => n.title);
   } catch {
-    if (attempt < 1) { await sleep(800 + Math.random() * 700); return fetchRSS(keyword, attempt + 1); }
+    if (attempt < 1) { await sleep(300); return fetchRSS(keyword, attempt + 1); }
     rssFailCount++;
     return [];
   }
@@ -156,7 +156,7 @@ async function collectNews(searchTerm, onProgress) {
       results.push(...items);
       done++;
       onProgress(done / keywords.length);
-      if (next < keywords.length) await sleep(250 + Math.random() * 350);
+      if (next < keywords.length) await sleep(60 + Math.random() * 120);
     }
   }
   await Promise.all(Array.from({ length: Math.min(MAX_WORKERS, keywords.length) }, worker));

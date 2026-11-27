@@ -39,35 +39,46 @@ function browserHeaders(referer) {
   };
 }
 
-async function tryFetch(url, referer, tries) {
+// 구글이 막혀 있으면 일정 시간 건너뛰기 (매번 실패를 기다리지 않음)
+let googleSkipUntil = 0;
+const GOOGLE_SKIP_MS = 10 * 60 * 1000;
+
+async function tryFetch(url, referer, tries, timeoutMs) {
   for (let i = 0; i < tries; i++) {
     try {
-      const resp = await fetch(url, { headers: browserHeaders(referer), redirect: 'follow' });
+      const ctrl = new AbortController();
+      const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+      const resp = await fetch(url, { headers: browserHeaders(referer), redirect: 'follow', signal: ctrl.signal });
+      clearTimeout(timer);
       if (resp.ok) {
         const xml = await resp.text();
-        if (xml.includes('<item>')) return xml;
-      } else if (resp.status === 429 || resp.status === 403) {
-        // 명확한 차단이면 같은 곳에 반복해서 두드리지 않음
-        return null;
+        if (xml.includes('<item>')) return { xml };
+        return { fail: 'empty' };
       }
-    } catch (e) { /* 다음 시도 */ }
-    await sleep(400 * (i + 1) + Math.random() * 300);
+      if (resp.status === 429 || resp.status === 403 || resp.status === 503) {
+        return { fail: 'blocked' };   // 차단 계열은 재시도하지 않고 바로 포기
+      }
+    } catch (e) { /* 타임아웃/네트워크 오류 → 재시도 */ }
+    if (i < tries - 1) await sleep(150 + Math.random() * 150);
   }
-  return null;
+  return { fail: 'error' };
 }
 
 async function fetchNews(keyword) {
   const q = encodeURIComponent(keyword);
 
-  const google = await tryFetch(
-    `https://news.google.com/rss/search?q=${q}&hl=ko&gl=KR&ceid=KR:ko`,
-    'https://news.google.com/', 2);
-  if (google) return { xml: google, source: 'google' };
+  if (Date.now() >= googleSkipUntil) {
+    const g = await tryFetch(
+      `https://news.google.com/rss/search?q=${q}&hl=ko&gl=KR&ceid=KR:ko`,
+      'https://news.google.com/', 1, 3500);
+    if (g.xml) return { xml: g.xml, source: 'google' };
+    if (g.fail === 'blocked' || g.fail === 'error') googleSkipUntil = Date.now() + GOOGLE_SKIP_MS;
+  }
 
   const bing = await tryFetch(
     `https://www.bing.com/news/search?q=${q}&format=rss&setlang=ko&cc=KR`,
-    'https://www.bing.com/news', 2);
-  if (bing) return { xml: bing, source: 'bing' };
+    'https://www.bing.com/news', 2, 5000);
+  if (bing.xml) return { xml: bing.xml, source: 'bing' };
 
   return null;
 }
